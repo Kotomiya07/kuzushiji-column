@@ -16,10 +16,11 @@ from threading import Lock
 from typing import Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter, ValidationError
 
 KCR_DIR = Path("kcr_import")
 CANDIDATES_PATH = KCR_DIR / "candidates.json"
+SUGGESTIONS_PATH = KCR_DIR / "suggestions.json"
 DECISIONS_PATH = KCR_DIR / "decisions.jsonl"
 BACKUPS_DIR = KCR_DIR / "backups"
 BOX_COLUMNS = ("X", "Y", "Width", "Height")
@@ -87,6 +88,21 @@ class DecisionKey(BaseModel):
     box: Box
 
 
+class CharacterSuggestion(BaseModel):
+    char: str = Field(min_length=1)
+    prob: FiniteFloat
+
+
+class SuggestionEntry(BaseModel):
+    book: str
+    page: str
+    box: Box
+    top5: list[CharacterSuggestion] = Field(max_length=5)
+
+
+SUGGESTIONS_ADAPTER = TypeAdapter(list[SuggestionEntry])
+
+
 @dataclass(frozen=True)
 class DataDirs:
     raw: Path
@@ -114,6 +130,17 @@ def load_candidates() -> list[Candidate]:
     if not CANDIDATES_PATH.exists():
         raise HTTPException(404, "KCR 候補ファイルが見つかりません。")
     return TypeAdapter(list[Candidate]).validate_json(CANDIDATES_PATH.read_bytes())
+
+
+def load_suggestions() -> dict[tuple[str, str, Box], list[CharacterSuggestion]]:
+    """任意の候補ファイルを読み込み、書籍・ページ・座標で索引を作る。"""
+    try:
+        entries = SUGGESTIONS_ADAPTER.validate_json(
+            SUGGESTIONS_PATH.read_bytes(), strict=True
+        )
+    except (OSError, ValidationError):
+        return {}
+    return {(entry.book, entry.page, entry.box): entry.top5 for entry in entries}
 
 
 def load_decided_keys() -> set[str]:
@@ -225,10 +252,12 @@ def candidate_page_fields(
 ) -> dict[str, object]:
     """画面表示向けに、未判定候補と照合結果を組み立てる。"""
     decided = load_decided_keys()
+    suggestions = load_suggestions()
     pending = []
     for candidate in candidates:
         if candidate.candidate_id in decided:
             continue
+        key = (candidate.book, candidate.page, candidate.box)
         match = candidate.match
         resolved = resolve_match(characters, match) if match else None
         warning = None
@@ -247,6 +276,7 @@ def candidate_page_fields(
                 else None,
                 "resolved_match_char_id": resolved,
                 "match_warning": warning,
+                "suggestions": [item.model_dump() for item in suggestions.get(key, [])],
             }
         )
     has_output = False

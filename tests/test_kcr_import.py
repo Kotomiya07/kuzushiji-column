@@ -57,6 +57,7 @@ class Dataset:
     segment: Path
     log: Path
     backups: Path
+    suggestions: Path
 
     def annotations(self, *, other_page: bool = False) -> None:
         rows = read_rows(self.raw)
@@ -95,6 +96,8 @@ def dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dataset:
     )
     monkeypatch.setattr(main.kcr_import, "DECISIONS_PATH", tmp_path / "decisions.jsonl")
     monkeypatch.setattr(main.kcr_import, "BACKUPS_DIR", tmp_path / "backups")
+    suggestions = tmp_path / "suggestions.json"
+    monkeypatch.setattr(main.kcr_import, "SUGGESTIONS_PATH", suggestions)
     raw = main.RAW_DIR / BOOK / f"{BOOK}_coordinate.csv"
     mirror = main.RAW_CSV_DIR / f"{BOOK}_coordinate.csv"
     output = main.OUTPUT_DIR / BOOK / "column_annotation.csv"
@@ -164,7 +167,13 @@ def dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dataset:
     ]
     main.kcr_import.CANDIDATES_PATH.write_text(json.dumps(candidates), encoding="utf-8")
     return Dataset(
-        raw, mirror, output, segment, tmp_path / "decisions.jsonl", tmp_path / "backups"
+        raw=raw,
+        mirror=mirror,
+        output=output,
+        segment=segment,
+        log=tmp_path / "decisions.jsonl",
+        backups=tmp_path / "backups",
+        suggestions=suggestions,
     )
 
 
@@ -202,6 +211,46 @@ def test_page_list_detail_and_statuses(dataset: Dataset) -> None:
     assert candidates["conflict_user"]["match"]["unicode"] == "U+E00A"
     assert candidates["conflict_user"]["resolved_match_char_id"] == "C0002"
     assert candidates["near"]["resolved_match_char_id"] == "C0006"
+
+
+def test_page_suggestions_match_book_page_and_box(dataset: Dataset) -> None:
+    top5 = [{"char": "も", "prob": 0.62}, {"char": "𠀋", "prob": 0.21}]
+    entry = {"book": BOOK, "page": PAGE, "box": BOX, "top5": top5}
+    decoy = [{"char": "あ", "prob": 1}]
+    dataset.suggestions.write_text(
+        json.dumps(
+            [
+                entry,
+                {**entry, "book": "other", "top5": decoy},
+                {**entry, "page": "other", "top5": decoy},
+                {**entry, "box": [301, 66, 30, 30], "top5": decoy},
+            ],
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    response = TestClient(main.app).get(API)
+    assert response.status_code == 200, response.text
+    suggestions = {
+        item["candidate_id"]: item["suggestions"] for item in response.json()["candidates"]
+    }
+    assert suggestions == {KEYS[0]: [], KEYS[1]: top5, KEYS[2]: []}
+
+
+@pytest.mark.parametrize(
+    "content", [None, b"[", b"\xff", b'[{"book":"bad"}]'],
+    ids=["missing", "invalid-json", "invalid-encoding", "invalid-schema"],
+)
+def test_page_without_usable_suggestions(dataset: Dataset, content: bytes | None) -> None:
+    if content is not None:
+        dataset.suggestions.write_bytes(content)
+    response = TestClient(main.app).get(API)
+    assert response.status_code == 200, response.text
+    assert [item["suggestions"] for item in response.json()["candidates"]] == [[], [], []]
+
+
+def test_suggestions_file_is_excluded_from_reload() -> None:
+    assert "kcr_import/suggestions.json" in main.APP_RELOAD_EXCLUDES
 
 
 def test_partial_log_only_save_and_reload(dataset: Dataset) -> None:

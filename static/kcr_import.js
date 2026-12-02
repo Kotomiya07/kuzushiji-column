@@ -265,7 +265,29 @@ function renderCards() {
         input.setAttribute("aria-describedby", hint.id);
         const unicodeLabel = node("label", "kcr-field", "Unicode（必須）");
         unicodeLabel.append(input, hint);
-        card.append(actionLabel, unicodeLabel);
+        const unicodeField = node("div");
+        unicodeField.hidden = true;
+        unicodeField.append(unicodeLabel);
+        const suggestionButtons = [];
+        if (candidate.suggestions?.length) {
+            const row = node("div", "kcr-suggestions");
+            row.setAttribute("role", "group");
+            row.setAttribute("aria-label", "Metom の文字候補");
+            row.append(node("span", "kcr-meta", "Metom 候補"));
+            for (const { char, prob } of candidate.suggestions) {
+                const button = node("button", "kcr-suggestion", char);
+                button.type = "button";
+                button.title = `予測確率: ${(prob * 100).toFixed(1)}%`;
+                button.addEventListener("click", () => {
+                    input.value = char;
+                    changed();
+                });
+                suggestionButtons.push(button);
+                row.append(button);
+            }
+            unicodeField.append(row);
+        }
+        card.append(actionLabel, unicodeField);
 
         function changed() {
             draft.decision = action.value;
@@ -278,7 +300,7 @@ function renderCards() {
         input.addEventListener("input", changed);
         elements.cards.append(card);
         state.cards.push({
-            candidate, card, selectCard, crop, action, input, hint, unicodeLabel,
+            candidate, card, selectCard, crop, action, input, hint, unicodeField, suggestionButtons,
             matchBox: character ? characterBox(character) : candidate.match?.box,
         });
     }
@@ -315,7 +337,7 @@ function feedback(message, error = false) {
 function syncControls() {
     const decisions = getDecisions();
     const invalid = decisions.filter(item => adding(item.decision) && !item.unicode).length;
-    for (const { candidate, action, input, unicodeLabel, hint } of state.cards) {
+    for (const { candidate, action, input, unicodeField, hint, suggestionButtons } of state.cards) {
         const draft = state.drafts.get(candidate.candidate_id);
         const needsUnicode = adding(draft.decision);
         const code = normalizeUnicode(draft.unicode);
@@ -323,7 +345,8 @@ function syncControls() {
         input.disabled = action.disabled;
         input.required = needsUnicode;
         input.setAttribute("aria-invalid", String(needsUnicode && !code));
-        unicodeLabel.hidden = !needsUnicode;
+        unicodeField.hidden = !needsUnicode;
+        for (const button of suggestionButtons) button.disabled = input.disabled;
         hint.dataset.error = String(!code);
         hint.textContent = code ? `${glyph(code)} → ${code}` : "U+XXXX 形式または1文字を入力してください。";
     }

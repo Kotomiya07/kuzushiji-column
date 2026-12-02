@@ -62,6 +62,7 @@ APP_RELOAD_EXCLUDES = [
     "output_models/*",
     "kcr_import/backups/*",
     "kcr_import/decisions.jsonl",
+    "kcr_import/suggestions.json",
 ]
 INDEX_FILENAME = "column_annotation.index"
 MODEL_VERSION = 1
